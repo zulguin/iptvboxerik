@@ -121,6 +121,15 @@ public final class MainActivity extends Activity {
         tabGallery=button("Galería",true);tabTrash=button("Papelera",false);
         LinearLayout.LayoutParams tabs=new LinearLayout.LayoutParams(0,dp(48),1);tabs.setMargins(dp(3),0,dp(3),0);
         footer.addView(tabGallery,tabs);footer.addView(tabTrash,new LinearLayout.LayoutParams(tabs));root.addView(footer);
+        String versionName=null;
+        try { versionName=getPackageManager().getPackageInfo(getPackageName(),0).versionName; }
+        catch(PackageManager.NameNotFoundException ignored){}
+        String attribution="Creado por Doty y Erik Garcés";
+        if(versionName!=null&&!versionName.isEmpty())attribution+="  ·  v"+versionName;
+        TextView credit=text(attribution,12,MUTED,false);
+        credit.setGravity(Gravity.CENTER);credit.setPadding(dp(12),0,dp(12),dp(8));
+        credit.setBackgroundColor(SURFACE);
+        root.addView(credit,lp(-1,-2));
         tabGallery.setOnClickListener(v->{trashPage=false;refresh();});tabTrash.setOnClickListener(v->{trashPage=true;refresh();});
     }
     @Override protected void onStart(){
