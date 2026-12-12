@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Galería APK</string>
+    <color name="launcher_background">#111829</color>
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#111829</item>
+        <item name="android:colorAccent">#75E5D3</item>
+        <item name="android:statusBarColor">#111829</item>
+        <item name="android:navigationBarColor">#111829</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>
