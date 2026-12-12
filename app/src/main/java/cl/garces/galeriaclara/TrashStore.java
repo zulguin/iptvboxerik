@@ -7,7 +7,6 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
-import android.os.Environment;
 import android.os.StatFs;
 import android.provider.MediaStore;
 import android.util.AtomicFile;
@@ -519,14 +518,14 @@ public final class TrashStore {
     }
 
     static String restoreFolder(String path, boolean video) {
-        final String fallback = (video ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES)
+        final String fallback = (video ? "Movies" : "Pictures")
             + "/Galería APK/";
         if (path == null || path.isEmpty() || path.length() > 230 || path.contains("\\") || path.startsWith("/")) return fallback;
         final String[] segments = path.split("/");
         if (segments.length == 0) return fallback;
         final String first = segments[0];
-        final boolean allowed = Environment.DIRECTORY_DCIM.equals(first)
-            || (video ? Environment.DIRECTORY_MOVIES.equals(first) : Environment.DIRECTORY_PICTURES.equals(first));
+        final boolean allowed = "DCIM".equals(first)
+            || (video ? "Movies".equals(first) : "Pictures".equals(first));
         if (!allowed) return fallback;
         for (String p : segments) if (p.isEmpty() || p.startsWith(".") || !safeName(p, "").equals(p)) return fallback;
         return path.endsWith("/") ? path : path + "/";

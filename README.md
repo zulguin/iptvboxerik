@@ -2,6 +2,11 @@
 Galería Android en español, para fotos y videos del celular. Android 11 o posterior. No usa cuenta, anuncios, nube ni permiso de Internet. Los archivos no forman parte de este repositorio y no se suben a GitHub.
 ![Icono de Galería APK](arte/icono.svg)
 
+## Descarga
+[**Descargar Galería APK 0.1.0**](descargas/Galeria-APK-0.1.0-prueba.apk?raw=true) · [SHA-256](descargas/Galeria-APK-0.1.0-prueba.apk.sha256)
+
+Versión de prueba, firmada con una clave de depuración. Compilación y seis pruebas unitarias verificadas; todavía sin probar el flujo completo en un teléfono real. Empieza con archivos de prueba que puedas reemplazar. No está en Play Store.
+
 ## Uso
 - Otorga acceso a toda la biblioteca o solo a archivos que elijas (Android 14+). Explora fotos y videos y abre lo que quieras ver. Si un archivo no se puede reproducir, **Abrir con…** muestra aplicaciones compatibles disponibles.
 - **Compartir** abre la lista oficial de Android. Elige WhatsApp u otra red que tengas instalada; la publicación o el envío se confirma en esa aplicación, no en Galería APK.

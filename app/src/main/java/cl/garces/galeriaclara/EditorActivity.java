@@ -530,7 +530,7 @@ public final class EditorActivity extends Activity {
         ContentResolver resolver = getApplicationContext().getContentResolver();
         String folder = isVideo ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES;
         ContentValues v = new ContentValues();
-        v.put(MediaStore.MediaColumns.DISPLAY_NAME, "Clara-" + System.currentTimeMillis() + "-"
+        v.put(MediaStore.MediaColumns.DISPLAY_NAME, "Galeria-" + System.currentTimeMillis() + "-"
                 + UUID.randomUUID().toString().substring(0, 8) + (isVideo ? ".mp4" : ".png"));
         v.put(MediaStore.MediaColumns.MIME_TYPE, isVideo ? "video/mp4" : "image/png");
         v.put(MediaStore.MediaColumns.RELATIVE_PATH, folder + "/Galería APK");
