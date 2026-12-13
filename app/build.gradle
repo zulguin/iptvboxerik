@@ -8,8 +8,8 @@ android {
         applicationId 'cl.garces.galeriaclara'
         minSdk 30
         targetSdk 35
-        versionCode 2
-        versionName '0.1.1'
+        versionCode 3
+        versionName '0.1.2'
     }
     // Optional local key for official test updates. Never put a keystore in Git.
     def previewKey = providers.environmentVariable('GALERIA_UPDATE_KEYSTORE').orNull
@@ -32,6 +32,7 @@ android {
 dependencies {
     implementation 'androidx.work:work-runtime:2.10.1'
     implementation 'androidx.media3:media3-transformer:1.8.0'
+    implementation 'androidx.media3:media3-exoplayer:1.8.0'
     implementation 'androidx.media3:media3-effect:1.8.0'
     testImplementation 'junit:junit:4.13.2'
 }

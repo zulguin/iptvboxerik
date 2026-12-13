@@ -8,7 +8,6 @@ import android.content.ContentValues;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
 import android.graphics.ImageDecoder;
 import android.graphics.Matrix;
@@ -33,12 +32,17 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
-import android.widget.VideoView;
+import android.view.TextureView;
 
 import androidx.media3.common.Effect;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
-import androidx.media3.effect.RgbFilter;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.common.VideoSize;
+import androidx.media3.effect.Presentation;
+import androidx.media3.effect.RgbMatrix;
+import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.effect.ScaleAndRotateTransformation;
 import androidx.media3.transformer.Composition;
 import androidx.media3.transformer.EditedMediaItem;
@@ -70,21 +74,28 @@ public final class EditorActivity extends Activity {
     private static final int FULL_EDGE = 4096;
     private static final long FULL_PIXELS = 12_000_000L;
     private static final int PREVIEW_EDGE = 1150;
-    private static final String[] PHOTO_FILTERS = {"Original", "Blanco y negro", "Cálido", "Frío", "Sepia"};
-    private static final String[] CROPS = {"Original", "Cuadrado 1:1", "Vertical 4:5", "Panorámico 16:9"};
+    private static final String[] CROPS = {"Original", "Cuadrado 1:1", "Vertical 4:5", "Panorámico 16:9", "Historia 9:16", "Clásico 4:3"};
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private Uri input;
     private boolean editingVideo, busy, publishing;
     private int filter, crop, rotation, imageRevision, trimStart, trimEnd, duration;
-    private boolean videoPrepared, videoUnreadable;
+    private int brightness, contrast, saturation, warmth;
+    private boolean mirror, muted, videoPrepared, videoUnreadable, videoEffectsUnavailable;
+    private boolean showingOriginal;
+    private final ArrayList<SeekBar> editBars = new ArrayList<>();
+    private final ArrayList<TextView> editLabels = new ArrayList<>();
+    private static final String[] ADJUSTMENTS = {"Brillo", "Contraste", "Saturación", "Temperatura"};
     private LinearLayout column;
     private TextView status, trimText;
-    private Button save, effectButton, cropButton, rotateButton, play, cancel;
+    private Button save, effectButton, cropButton, rotateButton, play, cancel, mirrorButton, muteButton, compareButton, resetButton;
     private ProgressBar progress;
     private ImageView still;
-    private VideoView video;
+    private ExoPlayer video;
+    private TextureView movieWindow;
+    private float videoAspect;
+    private SeekBar videoStart, videoEnd;
     private FrameLayout viewport;
     private Bitmap previewSource;
     private File pendingVideo;
@@ -105,6 +116,9 @@ public final class EditorActivity extends Activity {
         if (state != null) {
             filter = state.getInt("filter"); rotation = state.getInt("rotation");
             crop = state.getInt("crop"); trimStart = state.getInt("start"); trimEnd = state.getInt("end");
+            brightness = state.getInt("brightness"); contrast = state.getInt("contrast");
+            saturation = state.getInt("saturation"); warmth = state.getInt("warmth");
+            mirror = state.getBoolean("mirror"); muted = state.getBoolean("muted");
         }
         buildUi();
         if (editingVideo) loadVideo(); else loadImage();
@@ -113,6 +127,9 @@ public final class EditorActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putInt("filter", filter); out.putInt("rotation", rotation);
         out.putInt("crop", crop); out.putInt("start", trimStart); out.putInt("end", trimEnd);
+        out.putInt("brightness", brightness); out.putInt("contrast", contrast);
+        out.putInt("saturation", saturation); out.putInt("warmth", warmth);
+        out.putBoolean("mirror", mirror); out.putBoolean("muted", muted);
         super.onSaveInstanceState(out);
     }
 
@@ -170,8 +187,8 @@ public final class EditorActivity extends Activity {
             LinearLayout labels = new LinearLayout(this);
             labels.setOrientation(LinearLayout.VERTICAL);
             edit.addView(labels);
-            SeekBar start = trimSlider(labels, "Inicio");
-            SeekBar end = trimSlider(labels, "Final");
+            SeekBar start = videoStart = trimSlider(labels, "Inicio");
+            SeekBar end = videoEnd = trimSlider(labels, "Final");
             if (trimEnd <= 0) end.setProgress(1000);
             else { start.setProgress(trimStart); end.setProgress(trimEnd); }
             start.setOnSeekBarChangeListener(trimChange(true));
@@ -185,40 +202,86 @@ public final class EditorActivity extends Activity {
                     play.setText("Reproducir recorte");
                 } else {
                     video.seekTo(startMs());
-                    video.start();
+                    video.play();
                     play.setText("Pausar");
                     main.removeCallbacks(previewLimit);
                     main.postDelayed(previewLimit, 100);
                 }
             });
             edit.addView(play);
-            TextView tip = text("La vista previa reproduce el tramo original. Los efectos se ven en la copia exportada.", 12, SUBTLE);
+            TextView tip = text("La vista previa usa los mismos ajustes que la copia. Si el teléfono no los admite en vivo, aparecerá un aviso.", 12, SUBTLE);
             tip.setPadding(0, dp(6), 0, 0);
             edit.addView(tip);
         }
         LinearLayout operations = new LinearLayout(this);
         operations.setOrientation(LinearLayout.VERTICAL);
         edit.addView(operations);
+        LinearLayout categories = new LinearLayout(this);
+        operations.addView(categories);
+        LinearLayout tools = toolPanel();
+        LinearLayout light = toolPanel();
+        operations.addView(tools);
+        operations.addView(light);
+        light.setVisibility(View.GONE);
+        Button looks = choice("Encuadre y filtros");
+        Button adjust = choice("Luz y color");
+        looks.setSelected(true);
+        categories.addView(looks);
+        categories.addView(adjust);
+        looks.setOnClickListener(v -> {
+            looks.setSelected(true); adjust.setSelected(false);
+            tools.setVisibility(View.VISIBLE); light.setVisibility(View.GONE);
+            looks.setBackground(bg(CARD, 8)); adjust.setBackground(bg(BACKGROUND, 8));
+        });
+        adjust.setOnClickListener(v -> {
+            looks.setSelected(false); adjust.setSelected(true);
+            tools.setVisibility(View.GONE); light.setVisibility(View.VISIBLE);
+            adjust.setBackground(bg(CARD, 8)); looks.setBackground(bg(BACKGROUND, 8));
+        });
+        looks.setBackground(bg(CARD, 8));
+        adjust.setBackground(bg(BACKGROUND, 8));
+
         effectButton = button(effectLabel(), false);
         effectButton.setOnClickListener(v -> chooseEffect());
-        operations.addView(effectButton);
+        tools.addView(effectButton);
         rotateButton = button(rotationLabel(), false);
         rotateButton.setOnClickListener(v -> {
             rotation = (rotation + 90) % 360;
-            rotateButton.setText(rotationLabel());
-            if (!editingVideo) renderPreview();
+            updateGeometryLabels();
+            edited();
         });
-        operations.addView(rotateButton);
+        tools.addView(rotateButton);
+        cropButton = button("Encuadre: " + CROPS[crop], false);
+        cropButton.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Encuadre centrado")
+                .setSingleChoiceItems(CROPS, crop, (dialog, which) -> {
+                    crop = which; updateGeometryLabels(); dialog.dismiss(); edited();
+                }).setNegativeButton("Cerrar", null).show());
+        tools.addView(cropButton);
+        mirrorButton = button(mirrorLabel(), false);
+        mirrorButton.setOnClickListener(v -> { mirror = !mirror; updateGeometryLabels(); edited(); });
+        tools.addView(mirrorButton);
+        if (editingVideo) {
+            muteButton = button(muteLabel(), false);
+            muteButton.setOnClickListener(v -> { muted = !muted; updateGeometryLabels(); edited(); });
+            tools.addView(muteButton);
+        }
+        for (int i=0;i<ADJUSTMENTS.length;i++) addAdjustment(light, i);
+        LinearLayout changes = new LinearLayout(this);
+        operations.addView(changes);
+        compareButton = choice("Ver original");
+        compareButton.setOnClickListener(v -> {
+            showingOriginal = !showingOriginal;
+            compareButton.setText(showingOriginal ? "Ver edición" : "Ver original");
+            editedPreview();
+        });
+        changes.addView(compareButton);
+        resetButton = choice("Restablecer");
+        resetButton.setOnClickListener(v -> resetEdits());
+        changes.addView(resetButton);
         if (!editingVideo) {
-            cropButton = button("Recorte: " + CROPS[crop], false);
-            cropButton.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Recorte centrado")
-                    .setSingleChoiceItems(CROPS, crop, (dialog, which) -> {
-                        crop = which; cropButton.setText("Recorte: " + CROPS[crop]); dialog.dismiss(); renderPreview();
-                    }).setNegativeButton("Cerrar", null).show());
-            operations.addView(cropButton);
-            TextView hint = text("Las copias PNG son fijas (no conservan animación ni metadatos) y de hasta 4096 px por lado.", 12, SUBTLE);
+            TextView hint = text("La copia PNG no conserva animación ni metadatos; hasta 4096 px por lado.", 12, SUBTLE);
             hint.setPadding(0, dp(6), 0, 0);
-            operations.addView(hint);
+            edit.addView(hint);
         }
         save = button(editingVideo ? "Guardar copia MP4" : "Guardar copia PNG", true);
         save.setEnabled(false);
@@ -297,27 +360,61 @@ public final class EditorActivity extends Activity {
 
     private void loadVideo() {
         message("Abriendo video…");
-        video = new VideoView(this);
-        video.setContentDescription("Vista previa del tramo del video");
-        FrameLayout.LayoutParams vp = new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER);
-        viewport.addView(video, vp);
-        video.setOnPreparedListener(player -> {
-            videoPrepared = true;
-            if (player.getDuration() > 0 && duration <= 0) duration = player.getDuration();
-            play.setEnabled(!busy && duration > 0);
-            describeTrim();
-            video.seekTo(startMs());
-            if (duration > 0 && !busy) { save.setEnabled(true); message(""); }
+        movieWindow = new TextureView(this);
+        movieWindow.setContentDescription("Vista previa del tramo del video");
+        viewport.addView(movieWindow, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        viewport.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+            if (r-l != or-ol || b-t != ob-ot) fitMovie();
         });
-        video.setOnCompletionListener(player -> play.setText("Reproducir recorte"));
-        video.setOnErrorListener((player, what, extra) -> {
-            videoPrepared = false; videoUnreadable = true; play.setEnabled(false);
-            if (duration > 0) message("El teléfono no puede previsualizar este códec. Puedes intentar exportar una copia.");
-            else message("El teléfono no puede previsualizar este video.");
-            return true;
-        });
-        try { video.setVideoURI(input); }
-        catch (RuntimeException e) { videoUnreadable = true; message("No se pudo abrir la vista previa."); }
+        try {
+            video = new ExoPlayer.Builder(this).build();
+            video.setVideoTextureView(movieWindow);
+            video.addListener(new Player.Listener() {
+                @Override public void onPlaybackStateChanged(int state) {
+                    if (video == null) return;
+                    if (state == Player.STATE_READY) {
+                        long len = video.getDuration();
+                        if (len > 0 && len <= Integer.MAX_VALUE && duration <= 0) duration = (int) len;
+                        boolean wasReady = videoPrepared;
+                        videoPrepared = true;
+                        describeTrim();
+                        if (!wasReady) video.seekTo(startMs());
+                        if (!busy && duration > 0) {
+                            save.setEnabled(true);
+                            play.setEnabled(true);
+                            if (!wasReady) message(videoWarning());
+                        }
+                    } else if (state == Player.STATE_ENDED) play.setText("Reproducir recorte");
+                }
+                @Override public void onVideoSizeChanged(VideoSize size) {
+                    if (size.width > 0 && size.height > 0) {
+                        videoAspect = size.width * size.pixelWidthHeightRatio / size.height;
+                        fitMovie();
+                    }
+                }
+                @Override public void onPlayerError(PlaybackException error) {
+                    videoPrepared = false;
+                    play.setEnabled(false);
+                    if (!videoEffectsUnavailable && !videoEffects().isEmpty()) {
+                        // Some devices can play the source but cannot render the live GPU pipeline.
+                        videoEffectsUnavailable = true;
+                        try {
+                            video.setVideoEffects(Collections.emptyList());
+                            video.setMediaItem(MediaItem.fromUri(input));
+                            video.prepare();
+                            message(videoWarning());
+                            return;
+                        } catch (RuntimeException ignored) { /* Show original export fallback below. */ }
+                    }
+                    videoUnreadable = true;
+                    message(videoWarning());
+                }
+            });
+            video.setVideoEffects(videoEffects());
+            video.setVolume(muted ? 0f : 1f);
+            video.setMediaItem(MediaItem.fromUri(input));
+            video.prepare();
+        } catch (RuntimeException e) { videoUnreadable = true; message(videoWarning()); }
         io.execute(() -> {
             int found = 0;
             try (MediaMetadataRetriever r = new MediaMetadataRetriever()) {
@@ -332,11 +429,30 @@ public final class EditorActivity extends Activity {
                 if (duration > 0 && !busy) {
                     save.setEnabled(true);
                     if (videoPrepared) play.setEnabled(true);
-                    message(videoUnreadable ? "Vista previa no compatible; la exportación depende del códec." : "");
+                    message(videoWarning());
                 } else if (duration <= 0 && videoUnreadable)
                     message("No se pudo leer el video. El archivo original no cambió.");
             });
         });
+    }
+
+    private String videoWarning() {
+        if (videoUnreadable) return "No se puede reproducir la vista previa. La exportación depende del códec.";
+        if (videoEffectsUnavailable) return "Sin efectos en vivo en este dispositivo. Se intentarán aplicar al guardar.";
+        return "";
+    }
+
+    private void fitMovie() {
+        if (movieWindow == null || videoAspect <= 0 || !Float.isFinite(videoAspect)) return;
+        int w = viewport.getWidth(), h = viewport.getHeight();
+        if (w <= 0 || h <= 0) return;
+        int newW = Math.max(1, Math.min(w, Math.round(h * videoAspect)));
+        int newH = Math.max(1, Math.min(h, Math.round(w / videoAspect)));
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) movieWindow.getLayoutParams();
+        if (params.width != newW || params.height != newH) {
+            params.width = newW; params.height = newH; params.gravity = Gravity.CENTER;
+            movieWindow.setLayoutParams(params);
+        }
     }
 
     private void loadImage() {
@@ -348,7 +464,7 @@ public final class EditorActivity extends Activity {
                     previewSource = decoded;
                     save.setEnabled(!busy);
                     message("");
-                    renderPreview();
+                    renderPreview(options());
                 });
             } catch (Exception | OutOfMemoryError ex) {
                 post(() -> message("No se pudo leer este formato de foto en el teléfono. El original no cambió."));
@@ -366,13 +482,50 @@ public final class EditorActivity extends Activity {
         });
     }
 
-    private void renderPreview() {
+    private Options options() {
+        return new Options(filter, rotation, crop, brightness, contrast, saturation, warmth, mirror);
+    }
+    private record Options(int filter, int rotation, int crop, int brightness, int contrast,
+                           int saturation, int warmth, boolean mirror) {
+        boolean hasColor() { return filter != 0 || brightness != 0 || contrast != 0 || saturation != 0 || warmth != 0; }
+    }
+    private static final Options ORIGINAL = new Options(0,0,0,0,0,0,0,false);
+
+    private void edited() {
+        showingOriginal = false;
+        compareButton.setText("Ver original");
+        editedPreview();
+    }
+    private void editedPreview() {
+        main.removeCallbacks(updatePreview);
+        main.postDelayed(updatePreview, editingVideo ? 115 : 45);
+    }
+
+    private final Runnable updatePreview = () -> {
+        if (isFinishing() || busy) return;
+        Options preview = showingOriginal ? ORIGINAL : options();
+        if (!editingVideo) { renderPreview(preview); return; }
+        if (video == null || videoUnreadable) return;
+        try {
+            video.setVolume(showingOriginal || !muted ? 1f : 0f);
+            if (!videoEffectsUnavailable) {
+                video.setVideoEffects(effectsFor(preview));
+                if (videoPrepared && !video.isPlaying()) video.seekTo(video.getCurrentPosition());
+            }
+        } catch (RuntimeException e) {
+            videoEffectsUnavailable = true;
+            try { video.setVideoEffects(Collections.emptyList()); } catch (RuntimeException ignored) {}
+            message(videoWarning());
+        }
+    };
+
+    private void renderPreview(Options edit) {
         if (previewSource == null || isFinishing()) return;
-        int rev = ++imageRevision, f = filter, rot = rotation, c = crop;
+        int rev = ++imageRevision;
         Bitmap src = previewSource;
         io.execute(() -> {
             try {
-                Bitmap out = applyPhoto(src, f, rot, c);
+                Bitmap out = applyPhoto(src, edit);
                 post(() -> {
                     if (rev != imageRevision) { if (out != src) out.recycle(); return; }
                     still.setImageBitmap(out);
@@ -381,51 +534,123 @@ public final class EditorActivity extends Activity {
         });
     }
 
-    static Bitmap applyPhoto(Bitmap input, int effect, int rotation, int crop) {
+    private static Bitmap applyPhoto(Bitmap input, Options edit) {
         int iw = input.getWidth(), ih = input.getHeight();
-        int[] size = EditorMath.outputDimensions(iw, ih, rotation, crop);
+        int[] size = EditorMath.outputDimensions(iw, ih, edit.rotation(), edit.crop());
         int w = size[0], h = size[1];
-        if (effect == 0 && rotation == 0 && w == iw && h == ih) return input;
+        if (!edit.hasColor() && !edit.mirror() && edit.rotation() == 0 && w == iw && h == ih) return input;
         Bitmap output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Matrix m = new Matrix();
         m.postTranslate(-iw / 2f, -ih / 2f);
-        m.postRotate(rotation);
+        m.postRotate(edit.rotation());
+        if (edit.mirror()) m.postScale(-1, 1);
         m.postTranslate(w / 2f, h / 2f);
         Paint brush = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        ColorMatrix cm = new ColorMatrix();
-        switch (effect) {
-            case 1: cm.setSaturation(0); break;
-            case 2: cm.set(new float[]{1.08f,0,0,0,8, 0,1.01f,0,0,2, 0,0,.84f,0,0, 0,0,0,1,0}); break;
-            case 3: cm.set(new float[]{.87f,0,0,0,0, 0,1.02f,0,0,2, 0,0,1.13f,0,7, 0,0,0,1,0}); break;
-            case 4: cm.set(new float[]{.393f,.769f,.189f,0,0, .349f,.686f,.168f,0,0, .272f,.534f,.131f,0,0, 0,0,0,1,0}); break;
-            default: break;
-        }
-        if (effect != 0) brush.setColorFilter(new ColorMatrixColorFilter(cm));
+        if (edit.hasColor()) brush.setColorFilter(new ColorMatrixColorFilter(
+                EditorColor.matrix(edit.filter(), edit.brightness(), edit.contrast(), edit.saturation(), edit.warmth())));
         new Canvas(output).drawBitmap(input, m, brush);
         return output;
     }
 
+    private ArrayList<Effect> videoEffects() { return effectsFor(options()); }
+    private ArrayList<Effect> effectsFor(Options edit) {
+        ArrayList<Effect> effects = new ArrayList<>();
+        if (edit.hasColor()) {
+            float[] map = EditorColor.forGl(EditorColor.matrix(edit.filter(), edit.brightness(),
+                    edit.contrast(), edit.saturation(), edit.warmth()));
+            effects.add((RgbMatrix) (timeUs, hdr) -> map);
+        }
+        if (edit.rotation() != 0)
+            effects.add(new ScaleAndRotateTransformation.Builder().setRotationDegrees(-edit.rotation()).build());
+        if (edit.mirror())
+            effects.add(new ScaleAndRotateTransformation.Builder().setScale(-1f, 1f).build());
+        if (edit.crop() != 0) effects.add(Presentation.createForAspectRatio(
+                (float) EditorMath.aspect(edit.crop()), Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP));
+        return effects;
+    }
+
+    private void addAdjustment(LinearLayout to, int field) {
+        TextView label = text("", 13, SUBTLE);
+        to.addView(label);
+        editLabels.add(label);
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(200);
+        bar.setMinHeight(dp(42));
+        bar.setProgress(100 + value(field));
+        bar.setContentDescription(ADJUSTMENTS[field]);
+        editBars.add(bar);
+        updateAdjustment(field);
+        to.addView(bar);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar view, int step, boolean user) {
+                if (!user) return;
+                int n = step-100;
+                switch (field) { case 0 -> brightness=n; case 1 -> contrast=n; case 2 -> saturation=n; case 3 -> warmth=n; }
+                updateAdjustment(field);
+                edited();
+            }
+            @Override public void onStartTrackingTouch(SeekBar view) {}
+            @Override public void onStopTrackingTouch(SeekBar view) {}
+        });
+    }
+    private int value(int field) {
+        return switch (field) { case 0 -> brightness; case 1 -> contrast; case 2 -> saturation; default -> warmth; };
+    }
+    private void updateAdjustment(int field) {
+        int n = value(field);
+        editLabels.get(field).setText(ADJUSTMENTS[field] + "   " + (n > 0 ? "+" : "") + n);
+    }
+    private void resetEdits() {
+        filter = rotation = crop = brightness = contrast = saturation = warmth = 0;
+        mirror = muted = false;
+        if (editingVideo) {
+            trimStart = 0; trimEnd = 1000;
+            videoStart.setProgress(0); videoEnd.setProgress(1000); describeTrim();
+            if (videoPrepared && video != null) video.pause();
+            play.setText("Reproducir recorte");
+        }
+        for (int i=0;i<editBars.size();i++) { editBars.get(i).setProgress(100); updateAdjustment(i); }
+        updateGeometryLabels();
+        edited();
+    }
     private void chooseEffect() {
-        String[] choices = editingVideo ? new String[]{"Original", "Blanco y negro"} : PHOTO_FILTERS;
-        new AlertDialog.Builder(this).setTitle("Efecto")
-                .setSingleChoiceItems(choices, filter, (d, i) -> {
-                    filter = i; effectButton.setText(effectLabel()); d.dismiss();
-                    if (!editingVideo) renderPreview();
+        new AlertDialog.Builder(this).setTitle("Filtro")
+                .setSingleChoiceItems(EditorColor.FILTERS, filter, (d, i) -> {
+                    filter = i; updateGeometryLabels(); d.dismiss(); edited();
                 }).setNegativeButton("Cerrar", null).show();
     }
-    private String effectLabel() { return "Efecto: " + PHOTO_FILTERS[filter]; }
+    private String effectLabel() { return "Filtro: " + EditorColor.FILTERS[filter]; }
     private String rotationLabel() { return "Girar 90°  ·  " + rotation + "°"; }
+    private String mirrorLabel() { return mirror ? "Espejo horizontal: sí" : "Espejo horizontal: no"; }
+    private String muteLabel() { return muted ? "Audio: silenciado" : "Audio: original"; }
+    private void updateGeometryLabels() {
+        effectButton.setText(effectLabel()); rotateButton.setText(rotationLabel());
+        cropButton.setText("Encuadre: " + CROPS[crop]); mirrorButton.setText(mirrorLabel());
+        if (muteButton != null) muteButton.setText(muteLabel());
+    }
+    private LinearLayout toolPanel() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        return row;
+    }
+    private Button choice(String text) {
+        Button b = button(text, false);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+        lp.setMargins(dp(2),dp(4),dp(2),dp(4));
+        b.setLayoutParams(lp);
+        return b;
+    }
 
     private void exportPhoto() {
         if (busy || previewSource == null) return;
         setBusy(true, false);
         message("Guardando copia PNG…");
-        int f = filter, r = rotation, c = crop;
+        Options edit = options();
         io.execute(() -> {
             Bitmap original = null, out = null;
             try {
                 original = decode(FULL_EDGE, FULL_PIXELS);
-                out = applyPhoto(original, f, r, c);
+                out = applyPhoto(original, edit);
                 Bitmap pixels = out;
                 publish(false, stream -> {
                     if (!pixels.compress(Bitmap.CompressFormat.PNG, 100, stream)) throw new IOException("No PNG");
@@ -456,11 +681,8 @@ public final class EditorActivity extends Activity {
             if (to < duration) clipping.setEndPositionMs(to);
             source.setClippingConfiguration(clipping.build());
         }
-        ArrayList<Effect> effects = new ArrayList<>();
-        if (filter == 1) effects.add(RgbFilter.createGrayscaleFilter());
-        if (rotation != 0) effects.add(new ScaleAndRotateTransformation.Builder().setRotationDegrees(-rotation).build());
-        EditedMediaItem edited = new EditedMediaItem.Builder(source.build())
-                .setEffects(new Effects(Collections.emptyList(), effects)).build();
+        EditedMediaItem edited = new EditedMediaItem.Builder(source.build()).setRemoveAudio(muted)
+                .setEffects(new Effects(Collections.emptyList(), videoEffects())).build();
         try {
             transformer = new Transformer.Builder(this).setVideoMimeType(MimeTypes.VIDEO_H264)
                     .setAudioMimeType(MimeTypes.AUDIO_AAC)
@@ -559,8 +781,11 @@ public final class EditorActivity extends Activity {
     private void setBusy(boolean inProgress, boolean canCancel) {
         busy = inProgress;
         if (!inProgress) publishing = false;
-        for (Button control : new Button[]{effectButton, rotateButton, cropButton, play})
+        for (Button control : new Button[]{effectButton, rotateButton, cropButton, mirrorButton, muteButton, compareButton, resetButton, play})
             if (control != null) control.setEnabled(!busy && (control != play || videoPrepared));
+        for (SeekBar bar : editBars) bar.setEnabled(!busy);
+        if (videoStart != null) videoStart.setEnabled(!busy);
+        if (videoEnd != null) videoEnd.setEnabled(!busy);
         save.setEnabled(!busy && (editingVideo ? duration > 0 : previewSource != null));
         progress.setVisibility(busy ? View.VISIBLE : View.GONE);
         progress.setIndeterminate(busy);
@@ -593,9 +818,10 @@ public final class EditorActivity extends Activity {
     }
 
     @Override protected void onStop() {
-        if (video != null && videoPrepared && video.isPlaying()) {
+        if (video != null) {
             video.pause(); play.setText("Reproducir recorte");
         }
+        main.removeCallbacks(previewLimit);
         super.onStop();
     }
 
@@ -605,7 +831,7 @@ public final class EditorActivity extends Activity {
         transformer = null;
         remove(pendingVideo);
         pendingVideo = null;
-        if (video != null) video.stopPlayback();
+        if (video != null) { video.release(); video = null; }
         io.shutdown();
         super.onDestroy();
     }
