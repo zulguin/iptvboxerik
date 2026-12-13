@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.IntentSender;
 import android.content.pm.PackageManager;
@@ -48,6 +49,10 @@ import java.text.DateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Set;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -58,13 +63,19 @@ public final class MainActivity extends Activity {
     private static final int NIGHT=0xFF111829,SURFACE=0xFF1B273B, BORDER=0xFF2C4059;
     private static final int TEXT=0xFFF4F7FC, MUTED=0xFFB4C5D9, MINT=0xFF75E5D3;
     private static final int PERMISSIONS=20,DOCUMENT=21,PHOTO_ORIGINAL=23;
+    private static final int MAX_SELECTION=80;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final ExecutorService io=Executors.newSingleThreadExecutor();
     private final ExecutorService pictures=Executors.newFixedThreadPool(3);
     private final LruCache<String,Bitmap> thumbs=new LruCache<String,Bitmap>(12*1024*1024){
         @Override protected int sizeOf(String k,Bitmap b){return b.getAllocationByteCount();}
     };
-    private LinearLayout root, filters, statePanel;
+    private LinearLayout root, filters, statePanel, selectionBar;
+    private TextView selectionCount;
+    private Button selectionShare, selectionTrash, selectMode;
+    private boolean selectionMode;
+    private final LinkedHashMap<Uri,MediaShelf.Media> selected=new LinkedHashMap<>();
+    private Set<String> restoredSelection;
     private FrameLayout area;
     private TextView caption;
     private Button tabGallery, tabTrash;
@@ -73,8 +84,9 @@ public final class MainActivity extends Activity {
     private ShelfAdapter adapter;
     private boolean trashPage, busy;
     private int filter, generation;
+    private volatile int undispatchedTrash;
     private TrashStore trashStore;
-    private MediaShelf.Media deferredPhoto;
+    private List<MediaShelf.Media> deferredMove;
     private Dialog deferredPreview;
     private final Runnable refreshLater=this::refresh;
     private final ContentObserver observer=new ContentObserver(handler){
@@ -88,6 +100,11 @@ public final class MainActivity extends Activity {
         TrashWorker.schedule(getApplicationContext());
         trashPage=state!=null&&state.getBoolean("trashPage");
         filter=state==null?0:state.getInt("filter");
+        if(state!=null){
+            ArrayList<String> saved=state.getStringArrayList("selectedUris");
+            if(saved!=null)restoredSelection=new HashSet<>(saved);
+            selectionMode=!trashPage&&state.getBoolean("selectionMode");
+        }
         Window w=getWindow();
         w.setStatusBarColor(NIGHT);w.setNavigationBarColor(NIGHT);
         w.setDecorFitsSystemWindows(false);
@@ -104,14 +121,47 @@ public final class MainActivity extends Activity {
         Button files=button("Abrir archivo",false);files.setOnClickListener(v->pickDocument());
         titleLine.addView(files,lp(-2,43));head.addView(titleLine);
         caption=text("",13,MUTED,false);caption.setPadding(0,dp(5),0,0);head.addView(caption);
-        root.addView(head);
+        LinearLayout shortcuts=new LinearLayout(this);shortcuts.setPadding(0,dp(5),0,0);
+        selectMode=button("Seleccionar",false);selectMode.setVisibility(View.GONE);
+        selectMode.setOnClickListener(v->{selectionMode=true;renderSelection(true);});
+        Button updates=button("Actualizaciones",false);
+        updates.setOnClickListener(v->UpdateController.showSettings(this));
+        LinearLayout.LayoutParams shortcutParams=new LinearLayout.LayoutParams(-2,dp(42));
+        shortcutParams.setMargins(0,0,dp(6),0);
+        shortcuts.addView(updates,shortcutParams);
+        shortcuts.addView(selectMode,new LinearLayout.LayoutParams(shortcutParams));
+        head.addView(shortcuts);root.addView(head);
         filters=new LinearLayout(this);filters.setPadding(dp(16),0,dp(16),dp(7));root.addView(filters);
+        selectionBar=vertical();selectionBar.setPadding(dp(16),0,dp(16),dp(6));selectionBar.setVisibility(View.GONE);
+        LinearLayout selectionTop=new LinearLayout(this);selectionTop.setGravity(Gravity.CENTER_VERTICAL);
+        selectionCount=text("",15,MINT,true);selectionCount.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        selectionTop.addView(selectionCount,new LinearLayout.LayoutParams(0,-2,1));
+        Button cancelSelection=button("Salir",false);cancelSelection.setContentDescription("Salir del modo selección");
+        cancelSelection.setOnClickListener(v->exitSelection());selectionTop.addView(cancelSelection,lp(-2,43));
+        selectionBar.addView(selectionTop);
+        LinearLayout selectionActions=new LinearLayout(this);
+        selectionShare=button("Compartir",true);selectionShare.setOnClickListener(v->shareSelection());
+        selectionTrash=button("A papelera",false);
+        selectionTrash.setOnClickListener(v->confirmMove(new ArrayList<>(selected.values()),null));
+        LinearLayout.LayoutParams actionParams=new LinearLayout.LayoutParams(0,dp(45),1);
+        actionParams.setMargins(dp(3),dp(3),dp(3),0);
+        selectionActions.addView(selectionShare,actionParams);
+        selectionActions.addView(selectionTrash,new LinearLayout.LayoutParams(actionParams));
+        selectionBar.addView(selectionActions);root.addView(selectionBar);
         area=new FrameLayout(this);root.addView(area,new LinearLayout.LayoutParams(-1,0,1));
         grid=new GridView(this);grid.setNumColumns(3);grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
         grid.setHorizontalSpacing(dp(6));grid.setVerticalSpacing(dp(6));grid.setClipToPadding(false);
         grid.setPadding(dp(14),dp(4),dp(14),dp(12));grid.setSelector(new ColorDrawable(0x3275E5D3));
         adapter=new ShelfAdapter();grid.setAdapter(adapter);
-        grid.setOnItemClickListener((p,v,pos,id)->preview(adapter.items.get(pos)));
+        grid.setOnItemClickListener((p,v,pos,id)->{
+            if(pos>=adapter.items.size()||busy)return;
+            MediaShelf.Media m=adapter.items.get(pos);
+            if(selectionMode)toggleSelection(m);else preview(m);
+        });
+        grid.setOnItemLongClickListener((p,v,pos,id)->{
+            if(pos>=adapter.items.size()||busy)return false;
+            selectionMode=true;toggleSelection(adapter.items.get(pos));return true;
+        });
         area.addView(grid,new FrameLayout.LayoutParams(-1,-1));
         trashScroll=new ScrollView(this);trashScroll.setFillViewport(false);trashScroll.setClipToPadding(false);trashScroll.setPadding(dp(14),dp(3),dp(14),dp(12));
         area.addView(trashScroll,new FrameLayout.LayoutParams(-1,-1));
@@ -130,7 +180,7 @@ public final class MainActivity extends Activity {
         credit.setGravity(Gravity.CENTER);credit.setPadding(dp(12),0,dp(12),dp(8));
         credit.setBackgroundColor(SURFACE);
         root.addView(credit,lp(-1,-2));
-        tabGallery.setOnClickListener(v->{trashPage=false;refresh();});tabTrash.setOnClickListener(v->{trashPage=true;refresh();});
+        tabGallery.setOnClickListener(v->{trashPage=false;refresh();});tabTrash.setOnClickListener(v->{exitSelection();trashPage=true;refresh();});
     }
     @Override protected void onStart(){
         super.onStart();
@@ -141,6 +191,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume(){
         super.onResume();refresh();
+        UpdateController.onResume(this);
     }
     @Override protected void onStop(){
         handler.removeCallbacks(refreshLater);
@@ -149,13 +200,21 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onSaveInstanceState(Bundle out){
         out.putBoolean("trashPage",trashPage);out.putInt("filter",filter);
+        out.putBoolean("selectionMode",selectionMode);
+        ArrayList<String> saved=new ArrayList<>();
+        for(Uri uri:selected.keySet())saved.add(uri.toString());
+        if(restoredSelection!=null)saved.addAll(restoredSelection);
+        out.putStringArrayList("selectedUris",saved);
         super.onSaveInstanceState(out);
     }
     @Override protected void onDestroy(){
         ++generation;handler.removeCallbacksAndMessages(null);
+        int unlaunched=undispatchedTrash;undispatchedTrash=0;
+        if(unlaunched!=0)TrashStore.abandonInFlight(unlaunched);
         io.shutdown();pictures.shutdownNow();thumbs.evictAll();super.onDestroy();
     }
     @Override public void onBackPressed(){
+        if(selectionMode){exitSelection();return;}
         if(trashPage){trashPage=false;refresh();}else super.onBackPressed();
     }
     int dp(float v){return Math.round(v*getResources().getDisplayMetrics().density);}
@@ -192,10 +251,10 @@ public final class MainActivity extends Activity {
         super.onRequestPermissionsResult(request,perms,values);
         if(request==PERMISSIONS)refresh();
         else if(request==PHOTO_ORIGINAL){
-            MediaShelf.Media retry=deferredPhoto;Dialog previous=deferredPreview;
-            deferredPhoto=null;deferredPreview=null;
+            List<MediaShelf.Media> retry=deferredMove;Dialog previous=deferredPreview;
+            deferredMove=null;deferredPreview=null;
             if(retry!=null&&granted(Manifest.permission.ACCESS_MEDIA_LOCATION))stageMove(retry,previous);
-            else toast(granted(Manifest.permission.ACCESS_MEDIA_LOCATION)?"Vuelve a elegir la foto para moverla.":"La foto original se mantuvo intacta.");
+            else toast(granted(Manifest.permission.ACCESS_MEDIA_LOCATION)?"Vuelve a elegir los archivos.":"No se movió ningún archivo.");
         }
     }
     private void pickDocument(){
@@ -207,7 +266,7 @@ public final class MainActivity extends Activity {
         if(isDestroyed()||isFinishing())return;
         int ticket=++generation;style(tabGallery,!trashPage);style(tabTrash,trashPage);
         filters.removeAllViews();filters.setVisibility(trashPage?View.GONE:View.VISIBLE);
-        if(trashPage){renderTrash(ticket);return;}
+        if(trashPage){renderSelection(false);renderTrash(ticket);return;}
         trashScroll.setVisibility(View.GONE);
         final boolean photos=imagesAllowed(),videos=videosAllowed(),partial=partialAllowed();
         for(int index=0;index<3;index++){
@@ -219,6 +278,7 @@ public final class MainActivity extends Activity {
             Button scope=button("Acceso",false);scope.setOnClickListener(v->askPermission());filters.addView(scope,lp(69,42));
         }
         if(!photos&&!videos&&!partial){
+            exitSelection();adapter.submit(Collections.emptyList());renderSelection(false);
             caption.setText("Tus archivos se quedan en el celular.");
             showState("Da acceso a tus fotos y videos","Tú eliges qué archivos puede ver la galería.", "Elegir acceso",this::askPermission);
             return;
@@ -229,9 +289,15 @@ public final class MainActivity extends Activity {
                 List<MediaShelf.Media> all=MediaShelf.load(getContentResolver(),photos,videos,partial);
                 handler.post(()->{
                     if(!current(ticket))return;
+                    Set<Uri> accessible=new HashSet<>();
+                    for(MediaShelf.Media m:all){
+                        accessible.add(m.uri);
+                        if(selected.containsKey(m.uri)||(restoredSelection!=null && restoredSelection.contains(m.uri.toString()) && selected.size()<MAX_SELECTION))selected.put(m.uri,m);
+                    }
+                    restoredSelection=null;selected.keySet().retainAll(accessible);
                     List<MediaShelf.Media> filtered=new ArrayList<>();
                     for(MediaShelf.Media m:all)if(filter==0||(filter==1&&!m.video)||(filter==2&&m.video))filtered.add(m);
-                    adapter.submit(filtered);
+                    adapter.submit(filtered);renderSelection(false);
                     if(filtered.isEmpty())showState("No hay archivos para mostrar", "Prueba otro filtro o abre un archivo directamente.",null,null);
                     else{statePanel.setVisibility(View.GONE);grid.setVisibility(View.VISIBLE);}
                 });
@@ -255,7 +321,12 @@ public final class MainActivity extends Activity {
         @Override public View getView(int pos,View recycled,ViewGroup parent){
             Cell tile=recycled instanceof Cell?(Cell)recycled:new Cell();
             MediaShelf.Media m=items.get(pos);tile.title.setText(m.name);
-            tile.kind.setText(m.video?"▶  "+duration(m.durationMillis):"Foto");tile.setContentDescription((m.video?"Video: ":"Foto: ")+m.name);
+            tile.kind.setText(m.video?"▶  "+duration(m.durationMillis):"Foto");
+            tile.setContentDescription((m.video?"Video: ":"Foto: ")+m.name);
+            tile.setActivated(selected.containsKey(m.uri));
+            tile.setStateDescription(selectionMode?(tile.isActivated()?"Seleccionado":"Sin seleccionar"):null);
+            tile.check.setVisibility(tile.isActivated()?View.VISIBLE:View.GONE);
+            tile.mark.setVisibility(tile.isActivated()?View.VISIBLE:View.GONE);
             tile.image.setImageDrawable(null);
             String k=m.uri+"#"+m.dateMillis;tile.image.setTag(k);
             Bitmap bitmap=thumbs.get(k);
@@ -273,7 +344,7 @@ public final class MainActivity extends Activity {
         long s=Math.max(0,ms/1000);return s>=3600?String.format(Locale.ROOT,"%d:%02d:%02d",s/3600,s/60%60,s%60):String.format(Locale.ROOT,"%d:%02d",s/60,s%60);
     }
     private final class Cell extends FrameLayout {
-        final ImageView image;final TextView title,kind;
+        final ImageView image;final TextView title,kind,check;final View mark;
         Cell(){
             super(MainActivity.this);setClipToOutline(true);setBackground(shape(SURFACE,0,9));
             int side=Math.max(dp(86),(getResources().getDisplayMetrics().widthPixels-dp(40))/3);
@@ -284,6 +355,12 @@ public final class MainActivity extends Activity {
             name.setPadding(dp(6),dp(10),dp(6),dp(5));
             kind=text("",10,MINT,true);title=text("",11,TEXT,true);title.setSingleLine(true);title.setEllipsize(TextUtils.TruncateAt.END);
             name.addView(kind);name.addView(title);addView(name,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+            mark=new View(MainActivity.this);mark.setBackground(shape(0x2875E5D3,MINT,9));
+            mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);addView(mark,new FrameLayout.LayoutParams(-1,-1));
+            check=text("✓",15,NIGHT,true);check.setGravity(Gravity.CENTER);check.setBackground(shape(MINT,0,15));
+            check.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            FrameLayout.LayoutParams corner=new FrameLayout.LayoutParams(dp(27),dp(27),Gravity.TOP|Gravity.END);
+            corner.setMargins(0,dp(5),dp(5),0);addView(check,corner);
         }
     }
     private void preview(MediaShelf.Media m){
@@ -362,19 +439,85 @@ public final class MainActivity extends Activity {
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try{startActivity(Intent.createChooser(i,"Compartir archivo"));}catch(ActivityNotFoundException e){toast("No hay apps disponibles para compartir.");}
     }
-    private void confirmMove(MediaShelf.Media m,Dialog preview){
+    private void toggleSelection(MediaShelf.Media media){
         if(busy)return;
-        new AlertDialog.Builder(this).setTitle("¿Mover a la papelera?")
-            .setMessage("Galería APK guarda una copia privada y Android te pedirá confirmar que el original salga de la galería. Puedes recuperarlo durante 7 días. Si desinstalas Galería APK, su papelera se pierde.")
-            .setNegativeButton("Cancelar",null).setPositiveButton("Continuar",(d,which)->stageMove(m,preview)).show();
+        if(selected.containsKey(media.uri))selected.remove(media.uri);
+        else if(selected.size()>=MAX_SELECTION){toast("Selecciona hasta "+MAX_SELECTION+" archivos por vez.");return;}
+        else selected.put(media.uri,media);
+        renderSelection(true);
     }
-    private void stageMove(MediaShelf.Media m,Dialog previous){
+    private void exitSelection(){
+        boolean changed=selectionMode||!selected.isEmpty();
+        selectionMode=false;selected.clear();restoredSelection=null;renderSelection(changed);
+    }
+    private void renderSelection(boolean redraw){
+        if(selectionBar==null)return;
+        boolean active=selectionMode&&!trashPage;
+        selectionBar.setVisibility(active?View.VISIBLE:View.GONE);
+        selectMode.setVisibility(!active&&!trashPage&&adapter.getCount()>0?View.VISIBLE:View.GONE);
+        int n=selected.size();
+        selectionCount.setText(n==1?"1 archivo seleccionado":n+" archivos seleccionados");
+        selectionShare.setEnabled(n>0&&!busy);selectionTrash.setEnabled(n>0&&!busy);
+        selectionShare.setAlpha(selectionShare.isEnabled()?1f:.52f);
+        selectionTrash.setAlpha(selectionTrash.isEnabled()?1f:.52f);
+        if(redraw)adapter.notifyDataSetChanged();
+    }
+    private void shareSelection(){
+        if(busy||selected.isEmpty())return;
+        ArrayList<Uri> streams=new ArrayList<>();
+        List<MediaShelf.Media> snapshot=new ArrayList<>(selected.values());
+        String mime=selectionMime(snapshot);
+        ClipData clips=null;
+        for(MediaShelf.Media media:snapshot){
+            if(!ContentResolver.SCHEME_CONTENT.equals(media.uri.getScheme()))continue;
+            streams.add(media.uri);
+            ClipData.Item item=new ClipData.Item(media.uri);
+            if(clips==null)clips=new ClipData("Archivos seleccionados",new String[]{mime},item);
+            else clips.addItem(item);
+        }
+        if(streams.isEmpty()||clips==null)return;
+        Intent i=new Intent(Intent.ACTION_SEND_MULTIPLE).setType(mime);
+        i.putParcelableArrayListExtra(Intent.EXTRA_STREAM,streams);
+        i.setClipData(clips);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        Intent chooser=Intent.createChooser(i,"Compartir "+streams.size()+(streams.size()==1?" archivo":" archivos"));
+        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);chooser.setClipData(clips);
+        try{startActivity(chooser);}catch(ActivityNotFoundException e){toast("No hay apps disponibles para esta selección.");}
+    }
+    static String selectionMime(List<MediaShelf.Media> items){
+        if(items.isEmpty())return "*/*";
+        String first=items.get(0).mime;
+        boolean same=true,images=true,videos=true;
+        for(MediaShelf.Media m:items){
+            same &= first!=null && first.equals(m.mime);
+            images &= !m.video;videos &= m.video;
+        }
+        if(same&&(images&&first.startsWith("image/")||videos&&first.startsWith("video/")))return first;
+        return images?"image/*":videos?"video/*":"*/*";
+    }
+    private void confirmMove(MediaShelf.Media m,Dialog preview){
+        confirmMove(Collections.singletonList(m),preview);
+    }
+    private void confirmMove(List<MediaShelf.Media> items,Dialog preview){
+        if(busy||items.isEmpty())return;
+        List<MediaShelf.Media> snapshot=new ArrayList<>(items);
+        if(snapshot.size()>MAX_SELECTION)return;
+        for(MediaShelf.Media m:snapshot)if(!m.managed)return;
+        new AlertDialog.Builder(this).setTitle(snapshot.size()==1?"¿Mover a la papelera?":"¿Mover "+snapshot.size()+" archivos a la papelera?")
+            .setMessage("La app guardará copias privadas verificadas. Android pedirá confirmar antes de retirar los originales. Puedes recuperarlos durante 7 días. Al desinstalar la app se pierde su papelera.")
+            .setNegativeButton("Cancelar",null).setPositiveButton("Continuar",(d,which)->stageMove(snapshot,preview)).show();
+    }
+    private void stageMove(List<MediaShelf.Media> items,Dialog previous){
         if(busy||isDestroyed()||isFinishing())return;
-        busy=true;toast("Preparando una copia segura…");
+        busy=true;renderSelection(false);
+        toast(items.size()==1?"Preparando una copia segura…":"Preparando copias seguras…");
+        List<Uri> originals=new ArrayList<>();
+        for(MediaShelf.Media item:items)originals.add(item.uri);
         io.execute(()->{
             try {
-                TrashStore.DeleteRequest request=trashStore.prepareDelete(Collections.singletonList(m.uri));
+                TrashStore.DeleteRequest request=trashStore.prepareDelete(originals);
+                undispatchedTrash=request.requestCode;
                 handler.post(()->{
+                    undispatchedTrash=0;
                     if(isDestroyed()||isFinishing()){completeAfterLaunchFailure(request.requestCode);return;}
                     if(previous!=null)previous.dismiss();
                     try{
@@ -386,26 +529,28 @@ public final class MainActivity extends Activity {
             }catch(TrashStore.OriginalPhotoPermissionException e){
                 handler.post(()->{
                     if(isDestroyed()||isFinishing())return;
-                    busy=false;
+                    busy=false;renderSelection(false);
                     if(granted(Manifest.permission.ACCESS_MEDIA_LOCATION)){
-                        toast("Android no entregó la foto original completa. No se movió.");return;
+                        toast("Android no entregó una foto original completa. No se movió ningún archivo.");return;
                     }
                     new AlertDialog.Builder(this).setTitle("Conservar la foto original")
                         .setMessage("Para moverla sin perder sus metadatos, Android pide permiso de ubicación de archivos multimedia. La app no solicita la ubicación del teléfono ni envía tus datos. Si no lo concedes, la foto queda intacta.")
                         .setNegativeButton("Cancelar",null).setPositiveButton("Dar permiso",(d,i)->{
-                            deferredPhoto=m;deferredPreview=previous;
+                            deferredMove=new ArrayList<>(items);deferredPreview=previous;
                             requestPermissions(new String[]{Manifest.permission.ACCESS_MEDIA_LOCATION},PHOTO_ORIGINAL);
                         }).show();
                 });
-            }catch(Exception e){handler.post(()->{busy=false;toast("No se pudo preparar la copia. El archivo original no se movió.");});}
+            }catch(Exception e){handler.post(()->{busy=false;renderSelection(false);toast("No se pudieron preparar las copias. No se movió ningún archivo.");});}
         });
     }
     private void completeAfterLaunchFailure(int request){
-        if(io.isShutdown())return;
-        io.execute(()->{
-            try{trashStore.completeDelete(request,false);}catch(Exception ignored){}
-            handler.post(()->{busy=false;refresh();});
-        });
+        if(io.isShutdown()){TrashStore.abandonInFlight(request);return;}
+        try{
+            io.execute(()->{
+                try{trashStore.completeDelete(request,false);}catch(Exception ignored){}
+                handler.post(()->{busy=false;refresh();});
+            });
+        }catch(RejectedExecutionException e){TrashStore.abandonInFlight(request);}
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
@@ -418,15 +563,17 @@ public final class MainActivity extends Activity {
             return;
         }
         if(TrashStore.isDeleteRequest(request)){
-            busy=true;
+            busy=true;renderSelection(false);
             io.execute(()->{
-                String message;
+                String message;int count=0;
                 try{
-                    trashStore.completeDelete(request,result==RESULT_OK);
-                    message=result==RESULT_OK?"Archivo en la papelera.":"No se movió el archivo.";
+                    count=trashStore.completeDelete(request,result==RESULT_OK);
+                    message=count>0?(count==1?"1 archivo en la papelera.":count+" archivos en la papelera."):
+                            result==RESULT_OK?"No se confirmó el movimiento. Revisa Galería o las copias de recuperación.":
+                            "No se movió ningún archivo.";
                 }catch(Exception e){message="No se pudo finalizar. Revisa las copias de recuperación en Papelera.";}
-                String shown=message;
-                handler.post(()->{busy=false;toast(shown);refresh();});
+                String shown=message;boolean moved=count>0;
+                handler.post(()->{busy=false;if(moved)exitSelection();toast(shown);refresh();});
             });
         }
     }
@@ -492,7 +639,7 @@ public final class MainActivity extends Activity {
     interface TrashOperation{void perform()throws Exception;}
     private void trashOperation(TrashOperation op,String success){
         if(busy)return;
-        busy=true;io.execute(()->{
+        busy=true;renderSelection(false);io.execute(()->{
             String message;
             try{op.perform();message=success;}catch(Exception e){message="No se pudo completar el cambio. Revisa la papelera.";}
             String shown=message;handler.post(()->{busy=false;toast(shown);refresh();});

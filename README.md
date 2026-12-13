@@ -1,14 +1,20 @@
 # Galería APK
-Galería Android en español, para fotos y videos del celular. Android 11 o posterior. No usa cuenta, anuncios, nube ni permiso de Internet. Los archivos no forman parte de este repositorio y no se suben a GitHub.
+Galería Android en español, para fotos y videos del celular. Android 11 o posterior. No usa cuenta, anuncios ni nube. La conexión de la app se usa solo para consultar y descargar actualizaciones oficiales desde GitHub; no envía tus fotos, videos ni datos de uso.
 ![Icono de Galería APK](arte/icono.svg)
 
 ## Descarga
-[**Descargar Galería APK 0.1.2**](descargas/Galeria-APK-0.1.2-prueba.apk?raw=true) · [SHA-256](descargas/Galeria-APK-0.1.2-prueba.apk.sha256)
+[**Descargar Galería APK 0.1.3**](descargas/Galeria-APK-0.1.3-prueba.apk?raw=true) · [SHA-256](descargas/Galeria-APK-0.1.3-prueba.apk.sha256)
 
-Versión de prueba, con crédito «Creado por Doty y Erik Garcés». Si instalaste un APK oficial anterior, instala la 0.1.2 encima sin desinstalar: conserva el paquete y el certificado. La clave de prueba no se publica. [Continuidad de la firma](docs/FIRMA.md). Compilación y pruebas unitarias verificadas; todavía sin probar el flujo completo en un teléfono real. Empieza con archivos de prueba que puedas reemplazar. No está en Play Store.
+Versión de prueba, con crédito «Creado por Doty y Erik Garcés». Si instalaste un APK oficial anterior, instala la 0.1.3 encima sin desinstalar: conserva el paquete y el certificado. La clave de prueba no se publica. [Continuidad de la firma](docs/FIRMA.md). Compilación y pruebas unitarias verificadas; todavía sin probar el flujo completo en un teléfono real. Empieza con archivos de prueba que puedas reemplazar. No está en Play Store.
+
+## Actualizaciones
+Instala la 0.1.3 manualmente una vez sobre tu versión anterior. Desde esta versión, Galería APK comprueba si hay novedades al abrirse con una red no medida (normalmente Wi-Fi), descarga el APK oficial y te avisa para instalarlo. **Android conserva la confirmación de instalación**. Puedes desactivar la revisión automática o buscar una versión desde **Actualizaciones**.
+
+Para publicar otra versión: incrementa `versionCode`, compila con la misma firma y ejecuta `bash scripts/preparar-actualizacion.sh anterior.apk descargas/Galeria-APK-X.Y.Z-prueba.apk`. Publica el APK, su SHA-256 y `descargas/actualizacion.json` en el mismo commit. [Continuidad de la firma](docs/FIRMA.md).
 
 ## Uso
 - Otorga acceso a toda la biblioteca o solo a archivos que elijas (Android 14+). Explora fotos y videos y abre lo que quieras ver. Si un archivo no se puede reproducir, **Abrir con…** muestra aplicaciones compatibles disponibles.
+- Mantén presionada una miniatura o toca **Seleccionar**. Puedes marcar hasta 80 fotos o videos y compartirlos o enviarlos juntos a la papelera. **Salir** cancela la selección sin cambiar archivos.
 - **Compartir** abre la lista oficial de Android. Elige WhatsApp u otra red que tengas instalada; la publicación o el envío se confirma en esa aplicación, no en Galería APK.
 - **A papelera** prepara y verifica una copia privada antes del mensaje de confirmación de Android. **Restaurar** vuelve a guardar el medio en la biblioteca; **Vaciar** pide otra confirmación.
 - El plazo de la papelera confirmada es de 7 días. La limpieza corre al abrir la app y en segundo plano cuando Android lo permite; no es una alarma exacta. Si no se puede determinar si Android completó un traslado interrumpido, se conserva la copia para recuperar en vez de purgarla. No desinstales ni borres los datos de la app con archivos importantes en esa papelera: restaura primero lo que quieras conservar.
