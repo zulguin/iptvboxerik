@@ -1,0 +1,5 @@
+CLARA-FILTROS/1
+ambar	Ámbar suave	3	4	5	22
+azul	Azul costero	4	7	-6	-23
+retro	Retro de papel	7	-18	-26	17
+noir	Sombra urbana	-5	22	-37	-7
